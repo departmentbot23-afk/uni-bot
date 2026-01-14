@@ -8,8 +8,18 @@ from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
     CallbackQueryHandler,
+    MessageHandler,
+    filters,
     ContextTypes,
 )
+
+# ==============================================================================
+# 🔐 PRIVACY CONFIGURATION (EDIT THIS)
+# ==============================================================================
+ACCESS_PASSWORD = "mightyle23"  # <--- SET YOUR PASSWORD HERE
+BOT_TOKEN = "8438696675:AAErmYYJGMPBn360M5M00L81l40VD5kNKD0"
+ADMIN_ID = 5166100681
+USERS_FILE = "users.json"
 
 # ==============================================================================
 # 🔌 KEEP-ALIVE SERVER (FOR RENDER)
@@ -29,13 +39,6 @@ def keep_alive():
     t = Thread(target=start_server)
     t.daemon = True
     t.start()
-
-# ==============================================================================
-# ⚙️ CONFIGURATION
-# ==============================================================================
-BOT_TOKEN = "8438696675:AAErmYYJGMPBn360M5M00L81l40VD5kNKD0"
-ADMIN_ID = 5166100681
-USERS_FILE = "users.json"
 
 # ==============================================================================
 # 📚 ACADEMIC DATA
@@ -101,7 +104,7 @@ ACADEMIC_DATA = {
 }
 
 # ==============================================================================
-# 💾 USER STORAGE & HELPERS
+# 💾 USER STORAGE & AUTH HELPERS
 # ==============================================================================
 def load_users():
     if not os.path.exists(USERS_FILE):
@@ -111,9 +114,17 @@ def load_users():
 
 def save_user(user_id):
     users = load_users()
-    users.add(user_id)
-    with open(USERS_FILE, "w") as f:
-        json.dump(list(users), f)
+    if user_id not in users:
+        users.add(user_id)
+        with open(USERS_FILE, "w") as f:
+            json.dump(list(users), f)
+
+def is_authorized(user_id):
+    # Admin is always authorized
+    if user_id == ADMIN_ID:
+        return True
+    users = load_users()
+    return user_id in users
 
 async def safe_answer(query):
     try:
@@ -139,15 +150,44 @@ def home_keyboard():
     return InlineKeyboardMarkup(keyboard)
 
 # ==============================================================================
-# 🎮 COMMANDS
+# 🎮 COMMANDS & LOGIC
 # ==============================================================================
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    save_user(update.effective_user.id)
-    await update.message.reply_text(
-        "🏠 *Welcome to the LE Academic Bot!*\n\nSelect your semester 👇",
-        reply_markup=home_keyboard(),
-        parse_mode="Markdown",
-    )
+    user_id = update.effective_user.id
+    
+    # Check if user is already authorized
+    if is_authorized(user_id):
+        await update.message.reply_text(
+            "🏠 *Welcome Back!* Select your semester 👇",
+            reply_markup=home_keyboard(),
+            parse_mode="Markdown",
+        )
+    else:
+        # If not authorized, ask for password
+        await update.message.reply_text(
+            "🔒 *This bot is Private.*\n\n"
+            "Please enter the **Class Password** to access notes.",
+            parse_mode="Markdown"
+        )
+
+async def handle_password(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    text = update.message.text.strip() # Remove spaces
+
+    # If already verified, ignore text (or handle as normal chat)
+    if is_authorized(user_id):
+        return
+
+    # Check Password
+    if text == ACCESS_PASSWORD:
+        save_user(user_id)
+        await update.message.reply_text(
+            "✅ *Password Accepted!*\n\nYou now have full access.",
+            reply_markup=home_keyboard(),
+            parse_mode="Markdown"
+        )
+    else:
+        await update.message.reply_text("❌ *Wrong Password.* Try again.", parse_mode="Markdown")
 
 async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -174,6 +214,14 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ==============================================================================
 async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    user_id = update.effective_user.id
+    
+    # Security check: If they somehow click a button without password
+    if not is_authorized(user_id):
+        await safe_answer(query)
+        await query.message.reply_text("⛔ Please enter the password first.")
+        return
+
     await safe_answer(query)
     data = query.data.split("|")
 
@@ -207,7 +255,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode="Markdown",
         )
 
-    # ABOUT (UPDATED AS REQUESTED)
+    # ABOUT
     elif query.data == "ABOUT":
         await query.edit_message_text(
             "👨‍💻 *About*\n\nDeveloped by Rupom Hossain Niyaz",
@@ -275,9 +323,15 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     keep_alive()
     app = ApplicationBuilder().token(BOT_TOKEN).build()
+    
+    # Handlers
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(callback_handler))
+    
+    # NEW: Handle Passwords
+    # This filters for TEXT messages that are NOT commands
+    app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_password))
 
     print("🤖 Academic Bot is running...")
     app.run_polling()
